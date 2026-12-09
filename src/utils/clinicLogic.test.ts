@@ -14,8 +14,12 @@ import {
   estimatePrescriptionQuantity,
   getDefaultDosageForForm,
   generateFallbackAssistantReply,
+  createReceptionDraft,
+  findActiveDraft,
+  nextDraftId,
+  EMPTY_CONSULT_VITALS,
 } from './clinicLogic.ts';
-import type { AddMedicineInput, Medicine } from '../types/clinic.ts';
+import type { AddMedicineInput, ConsultationDraft, Medicine, Patient } from '../types/clinic.ts';
 
 const sampleMedicines: Medicine[] = [
   {
@@ -220,5 +224,59 @@ describe('clinicLogic core workflows', () => {
     assert.ok(reply.includes('Ascoril Cough Syrup 100ml'));
     assert.ok(reply.includes('PCM2401'));
     assert.ok(reply.includes('15-03-2027'));
+  });
+});
+
+describe('consultation drafts', () => {
+  const patient: Patient = {
+    id: 'P-1001',
+    name: 'Test Patient',
+    age: 30,
+    gender: 'Female',
+    phone: '9999999999',
+    address: 'Kannamangala',
+    doctor: 'Dr. Somanath M.D.',
+    consultationFee: 500,
+    paid: true,
+    registrationDate: '09-12-2026 10:00 AM',
+  };
+
+  it('creates a Draft with blank clinical content for the doctor to complete', () => {
+    const draft = createReceptionDraft({
+      id: 'DR-501',
+      patient,
+      createdBy: 'Ramesh (Reception)',
+      now: '09-12-2026 10:00 AM',
+    });
+    assert.equal(draft.id, 'DR-501');
+    assert.equal(draft.patientId, 'P-1001');
+    assert.equal(draft.status, 'Draft');
+    assert.equal(draft.createdBy, 'Ramesh (Reception)');
+    assert.deepEqual(draft.vitals, EMPTY_CONSULT_VITALS);
+    assert.deepEqual(draft.symptoms, []);
+    assert.equal(draft.notes, '');
+    assert.deepEqual(draft.items, []);
+    assert.equal(draft.prescriptionId, undefined);
+  });
+
+  it('gives each new draft the next free DR- id', () => {
+    assert.equal(nextDraftId([]), 'DR-501');
+    const existing = [
+      createReceptionDraft({ id: 'DR-503', patient, createdBy: 'x', now: 'n' }),
+      createReceptionDraft({ id: 'DR-501', patient, createdBy: 'x', now: 'n' }),
+    ];
+    assert.equal(nextDraftId(existing), 'DR-504');
+  });
+
+  it('finds the open draft for a patient and ignores finalised ones', () => {
+    const finalised: ConsultationDraft = {
+      ...createReceptionDraft({ id: 'DR-501', patient, createdBy: 'x', now: 'n' }),
+      status: 'Finalized',
+      prescriptionId: 'RX-501',
+    };
+    const open = createReceptionDraft({ id: 'DR-502', patient, createdBy: 'x', now: 'n' });
+    assert.equal(findActiveDraft([finalised], 'P-1001'), undefined);
+    assert.equal(findActiveDraft([open, finalised], 'P-1001')?.id, 'DR-502');
+    assert.equal(findActiveDraft([open], 'P-9999'), undefined);
   });
 });

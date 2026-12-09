@@ -1,10 +1,13 @@
 import type {
   AddMedicineInput,
   ClinicAiContext,
+  ConsultationDraft,
+  ConsultVitals,
   DosageForm,
   FoodTiming,
   Medicine,
   MedicineBatch,
+  Patient,
   TimingSchedule,
 } from '../types/clinic.ts';
 
@@ -666,4 +669,62 @@ export function generateFallbackAssistantReply(
     `• "Explain the barcode stock-in and FEFO dispensing workflow"\n` +
     `• "Show Somanath Clinic contact and queue summary"`
   );
+}
+
+// ---------------------------------------------------------------------------
+// Consultation drafts (receptionist -> doctor hand-off)
+// ---------------------------------------------------------------------------
+
+/** Blank vitals for a brand-new draft: the doctor fills them in. */
+export const EMPTY_CONSULT_VITALS: ConsultVitals = {
+  bp: '',
+  temp: '',
+  grbs: '',
+  weight: '',
+  bmi: '',
+};
+
+/** Next free draft id (DR-501, DR-502, ...), based on the highest id already used. */
+export function nextDraftId(drafts: ConsultationDraft[]): string {
+  let max = 500;
+  for (const d of drafts) {
+    const n = Number(d.id.replace(/^DR-/, ''));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `DR-${max + 1}`;
+}
+
+/**
+ * Creates the draft the receptionist saves when registering a patient.
+ * It carries no clinical content yet; the doctor completes it.
+ */
+export function createReceptionDraft(args: {
+  id: string;
+  patient: Patient;
+  createdBy: string;
+  now: string; // DD-MM-YYYY HH:MM
+}): ConsultationDraft {
+  return {
+    id: args.id,
+    patientId: args.patient.id,
+    createdBy: args.createdBy,
+    createdAt: args.now,
+    updatedAt: args.now,
+    status: 'Draft',
+    vitals: { ...EMPTY_CONSULT_VITALS },
+    symptoms: [],
+    notes: '',
+    items: [],
+  };
+}
+
+/**
+ * The open (not yet finalised) draft for a patient, or undefined.
+ * Drafts are stored newest first, so the most recent one wins.
+ */
+export function findActiveDraft(
+  drafts: ConsultationDraft[],
+  patientId: string
+): ConsultationDraft | undefined {
+  return drafts.find((d) => d.patientId === patientId && d.status === 'Draft');
 }

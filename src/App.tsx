@@ -28,6 +28,8 @@ import type {
   Appointment,
   AuditLog,
   ClinicAiContext,
+  ConsultationDraft,
+  ConsultVitals,
   Invoice,
   Medicine,
   Patient,
@@ -39,8 +41,12 @@ import type {
 } from './types/clinic';
 import {
   CLINIC_INFO,
+  EMPTY_CONSULT_VITALS,
+  createReceptionDraft,
   deductMedicineStockFEFO,
+  findActiveDraft,
   formatDateDDMMYYYY,
+  nextDraftId,
   getCurrentTimeIST,
   getExpiryStatus,
   getSortedBatchesByExpiry,
@@ -260,6 +266,7 @@ interface PersistedState {
   prescriptions: Prescription[];
   invoices: Invoice[];
   auditLogs: AuditLog[];
+  drafts?: ConsultationDraft[]; // optional: older saved data has none
 }
 
 function loadPersistedState(): PersistedState | null {
@@ -310,6 +317,8 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(
     persisted?.auditLogs ?? INITIAL_AUDIT_LOGS
   );
+  // Consultation drafts: created by reception at registration, completed by the doctor
+  const [drafts, setDrafts] = useState<ConsultationDraft[]>(persisted?.drafts ?? []);
 
   // Persist to localStorage on change
   useEffect(() => {
@@ -322,12 +331,13 @@ export default function App() {
         prescriptions,
         invoices,
         auditLogs,
+        drafts,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
     } catch {
       // Ignore storage quota errors
     }
-  }, [patients, medicines, queue, appointments, prescriptions, invoices, auditLogs]);
+  }, [patients, medicines, queue, appointments, prescriptions, invoices, auditLogs, drafts]);
 
   // Toast feedback (never use window.alert / window.prompt in iframe)
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -341,7 +351,7 @@ export default function App() {
 
   // Consultation State (fully controlled so submit & PDF preview use real data)
   const [selectedPatientForConsult, setSelectedPatientForConsult] = useState<Patient | null>(null);
-  const [consultVitals, setConsultVitals] = useState({
+  const [consultVitals, setConsultVitals] = useState<ConsultVitals>({
     bp: '120/80',
     temp: '98.6',
     grbs: '105',
@@ -558,6 +568,60 @@ export default function App() {
     setConsultSymptoms((prev) =>
       prev.includes(sym) ? prev.filter((item) => item !== sym) : [...prev, sym]
     );
+  };
+
+  const nowStamp = () => `${formatDateDDMMYYYY(getTodayISO())} ${getCurrentTimeIST()}`;
+
+  // Drafts still open for the doctor (newest first)
+  const openDrafts = useMemo(() => drafts.filter((d) => d.status === 'Draft'), [drafts]);
+
+  // Patient list label for the Consultation column of the records table
+  const consultationStateOf = (patientId: string): string => {
+    if (findActiveDraft(drafts, patientId)) return 'Draft – with doctor';
+    if (drafts.some((d) => d.patientId === patientId && d.status === 'Finalized')) return 'Prescribed';
+    return '—';
+  };
+
+  // Puts a patient into the doctor's form: the reception draft if one is open, otherwise a blank form
+  const loadDraftIntoForm = (draft: ConsultationDraft | undefined) => {
+    setConsultVitals(draft ? { ...draft.vitals } : { ...EMPTY_CONSULT_VITALS });
+    setConsultSymptoms(draft ? [...draft.symptoms] : []);
+    setConsultNotes(draft ? draft.notes : '');
+    setCurrentRxItems(draft ? [...draft.items] : []);
+  };
+
+  const openConsultation = (patient: Patient) => {
+    setSelectedPatientForConsult(patient);
+    loadDraftIntoForm(findActiveDraft(drafts, patient.id));
+  };
+
+  // Form content as a draft record (used by Save Draft and by Finalize)
+  const formAsDraftFields = () => ({
+    vitals: { ...consultVitals },
+    symptoms: [...consultSymptoms],
+    notes: consultNotes,
+    items: [...currentRxItems],
+  });
+
+  const handleSaveConsultDraft = () => {
+    if (!selectedPatientForConsult) return;
+    const actor = currentUser?.name ?? 'Clinic Staff';
+    const now = nowStamp();
+    const existing = findActiveDraft(drafts, selectedPatientForConsult.id);
+    const saved: ConsultationDraft = existing
+      ? { ...existing, ...formAsDraftFields(), updatedAt: now }
+      : {
+          ...createReceptionDraft({
+            id: nextDraftId(drafts),
+            patient: selectedPatientForConsult,
+            createdBy: actor,
+            now,
+          }),
+          ...formAsDraftFields(),
+        };
+    setDrafts(existing ? drafts.map((d) => (d.id === existing.id ? saved : d)) : [saved, ...drafts]);
+    logAction(actor, `Saved consultation draft ${saved.id} for ${selectedPatientForConsult.name}`);
+    showToast('success', `Draft ${saved.id} saved`, 'You can come back later and finish this prescription.');
   };
 
   const buildPrescriptionHtml = (
@@ -1232,12 +1296,20 @@ export default function App() {
                       arrivalTime: getCurrentTimeIST(),
                     },
                   ]);
+                  const registrationDraft = createReceptionDraft({
+                    id: nextDraftId(drafts),
+                    patient: newPatient,
+                    createdBy: currentUser.name,
+                    now: newPatient.registrationDate,
+                  });
+                  setDrafts([registrationDraft, ...drafts]);
                   logAction(currentUser.name, `Registered patient ${newPatient.name} (${newPatient.id})`);
+                  logAction(currentUser.name, `Saved consultation draft ${registrationDraft.id} for the doctor`);
                   form.reset();
                   showToast(
                     'success',
                     `Patient ${newPatient.name} Registered`,
-                    `ID ${newPatient.id} assigned and added to today's consultation queue.`
+                    `ID ${newPatient.id} assigned to today's queue. Draft ${registrationDraft.id} sent to the doctor.`
                   );
                 }}
                 className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
@@ -1296,6 +1368,7 @@ export default function App() {
                       <th className="p-3">Age / Gender</th>
                       <th className="p-3">Phone</th>
                       <th className="p-3">Consulting Doctor</th>
+                      <th className="p-3">Consultation</th>
                       <th className="p-3">Actions</th>
                     </tr>
                   </thead>
@@ -1307,6 +1380,19 @@ export default function App() {
                         <td className="p-3">{p.age} yrs / {p.gender}</td>
                         <td className="p-3 tabular-nums">{p.phone}</td>
                         <td className="p-3">{p.doctor}</td>
+                        <td className="p-3">
+                          <span
+                            className={`px-2.5 py-0.5 rounded text-xs font-semibold ${
+                              consultationStateOf(p.id) === 'Draft – with doctor'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : consultationStateOf(p.id) === 'Prescribed'
+                                  ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {consultationStateOf(p.id)}
+                          </span>
+                        </td>
                         <td className="p-3">
                           <button
                             type="button"
@@ -1467,6 +1553,7 @@ export default function App() {
                     <th className="p-3">Doctor</th>
                     <th className="p-3">Arrival</th>
                     <th className="p-3">Status</th>
+                    <th className="p-3">Reception Draft</th>
                     <th className="p-3">Action</th>
                   </tr>
                 </thead>
@@ -1491,6 +1578,15 @@ export default function App() {
                         </span>
                       </td>
                       <td className="p-3">
+                        {findActiveDraft(drafts, q.patientId) ? (
+                          <span className="px-2.5 py-0.5 rounded text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            Draft ready
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="p-3">
                         <button
                           type="button"
                           onClick={() => {
@@ -1500,7 +1596,7 @@ export default function App() {
                               )
                             );
                             const pat = patients.find((p) => p.id === q.patientId) || patients[0];
-                            setSelectedPatientForConsult(pat);
+                            if (pat) openConsultation(pat);
                             setActiveTab('consultation');
                           }}
                           className="px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-semibold"
@@ -1530,7 +1626,8 @@ export default function App() {
                   className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium"
                   onChange={(e) => {
                     const p = patients.find((item) => item.id === e.target.value) || null;
-                    setSelectedPatientForConsult(p);
+                    if (p) openConsultation(p);
+                    else setSelectedPatientForConsult(null);
                   }}
                 >
                   <option value="">Select Patient from Queue...</option>
@@ -1541,6 +1638,34 @@ export default function App() {
                   ))}
                 </select>
               </div>
+
+              {openDrafts.length > 0 && (
+                <div className="mb-5 bg-amber-50 border border-amber-200 rounded-xl p-4">
+                  <p className="text-xs font-bold text-amber-900 uppercase tracking-wider mb-2">
+                    Drafts from reception ({openDrafts.length})
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {openDrafts.map((d) => {
+                      const dp = patients.find((item) => item.id === d.patientId);
+                      if (!dp) return null;
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => openConsultation(dp)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                            selectedPatientForConsult?.id === dp.id
+                              ? 'bg-amber-600 text-white border-amber-700'
+                              : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                          }`}
+                        >
+                          {dp.name} ({dp.id}) · {d.id} · registered {d.createdAt} by {d.createdBy}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {selectedPatientForConsult ? (
                 <div className="space-y-6">
@@ -1554,6 +1679,10 @@ export default function App() {
                         Age: {selectedPatientForConsult.age} yrs | Gender:{' '}
                         {selectedPatientForConsult.gender} | Phone: {selectedPatientForConsult.phone}
                       </p>
+                      <p className="text-xs text-teal-800 mt-0.5">
+                        Address: {selectedPatientForConsult.address || '—'} | Fee paid: ₹
+                        {selectedPatientForConsult.consultationFee}
+                      </p>
                     </div>
                     <div className="text-left sm:text-right">
                       <p className="text-xs font-semibold text-teal-900">
@@ -1562,6 +1691,13 @@ export default function App() {
                       <p className="text-xs text-teal-700 tabular-nums">
                         Registered: {selectedPatientForConsult.registrationDate}
                       </p>
+                      {findActiveDraft(drafts, selectedPatientForConsult.id) ? (
+                        <p className="text-xs font-semibold text-amber-800 mt-1">
+                          Editing draft {findActiveDraft(drafts, selectedPatientForConsult.id)?.id} from reception
+                        </p>
+                      ) : (
+                        <p className="text-xs text-slate-500 mt-1">No reception draft for this patient</p>
+                      )}
                     </div>
                   </div>
 
@@ -1595,6 +1731,22 @@ export default function App() {
                       };
 
                       setPrescriptions([newRx, ...prescriptions]);
+                      const finishingDraft = findActiveDraft(drafts, selectedPatientForConsult.id);
+                      if (finishingDraft) {
+                        setDrafts(
+                          drafts.map((d) =>
+                            d.id === finishingDraft.id
+                              ? {
+                                  ...d,
+                                  ...formAsDraftFields(),
+                                  status: 'Finalized',
+                                  prescriptionId: newRx.id,
+                                  updatedAt: nowStamp(),
+                                }
+                              : d
+                          )
+                        );
+                      }
                       setQueue((prev) =>
                         prev.map((q) =>
                           q.patientId === selectedPatientForConsult.id
@@ -1624,6 +1776,7 @@ export default function App() {
                           <label className="block text-xs font-medium text-slate-600 mb-1">BP (mmHg)</label>
                           <input
                             value={consultVitals.bp}
+                            placeholder="e.g. 120/80"
                             onChange={(e) => setConsultVitals({ ...consultVitals, bp: e.target.value })}
                             className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm tabular-nums"
                           />
@@ -1731,6 +1884,13 @@ export default function App() {
                         Preview &amp; Print Prescription PDF
                       </button>
                       <button
+                        type="button"
+                        onClick={handleSaveConsultDraft}
+                        className="px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg font-semibold text-sm"
+                      >
+                        Save Draft
+                      </button>
+                      <button
                         type="submit"
                         className="px-6 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-semibold text-sm shadow-xs"
                       >
@@ -1750,7 +1910,7 @@ export default function App() {
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setSelectedPatientForConsult(p)}
+                        onClick={() => openConsultation(p)}
                         className="px-4 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-lg text-xs font-semibold"
                       >
                         Start Consultation: {p.name} ({p.id})

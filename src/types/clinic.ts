@@ -144,6 +144,33 @@ export interface Prescription {
   status: 'Pending' | 'Dispensed';
 }
 
+export interface ConsultVitals {
+  bp: string;
+  temp: string;
+  grbs: string;
+  weight: string;
+  bmi: string;
+}
+
+/**
+ * A consultation draft. The receptionist creates one when registering a patient;
+ * the doctor opens it, edits vitals / symptoms / notes / medicines, saves it as a
+ * draft again or finalises it into a Prescription (status becomes 'Finalized').
+ */
+export interface ConsultationDraft {
+  id: string; // DR-501, DR-502, ...
+  patientId: string;
+  createdBy: string; // receptionist who registered the patient
+  createdAt: string; // DD-MM-YYYY HH:MM
+  updatedAt: string; // DD-MM-YYYY HH:MM
+  status: 'Draft' | 'Finalized';
+  vitals: ConsultVitals;
+  symptoms: string[];
+  notes: string;
+  items: PrescriptionItem[];
+  prescriptionId?: string; // set once finalised
+}
+
 export interface InvoiceItem {
   name: string;
   batch: string;
