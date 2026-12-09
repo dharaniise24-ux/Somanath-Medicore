@@ -1,0 +1,6 @@
+{
+  "name": "Somanath Medicore",
+  "description": "Enterprise Clinic and Pharmacy Management System for Somanath Clinic, Kannamangala, Bengaluru with consultations, prescriptions, inventory, billing, and APK installation.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
